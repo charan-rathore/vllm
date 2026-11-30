@@ -216,3 +216,31 @@ def test_connections_balanced_over_workers(arrival_s):
             if p.is_alive():
                 p.kill()
         sock.close()
+
+
+@pytest.mark.parametrize("loop_impl", ["asyncio", "uvloop"])
+def test_burst_accepted_with_one_readiness_wakeup(monkeypatch, loop_impl):
+    """#70918: a burst of queued connections is drained in one readiness wake-up.
+
+    One accept per wake-up needs one event loop turn per connection, so a busy
+    loop (e.g. the output handler) leaves new connections in the kernel queue.
+    """
+    import vllm.entrypoints.launchers.launcher as launcher
+
+    wakes = 0
+    real_readable = launcher._readable
+
+    async def counting_readable(loop, sock):
+        nonlocal wakes
+        wakes += 1
+        await real_readable(loop, sock)
+
+    monkeypatch.setattr(launcher, "_readable", counting_readable)
+
+    burst = 8
+
+    async def requests(port, server):
+        await asyncio.gather(*(_get(port) for _ in range(burst)))
+
+    _run(_serve(_bound_socket(), requests), loop_impl)
+    assert wakes <= 2, f"burst of {burst} connections took {wakes} accept wake-ups"

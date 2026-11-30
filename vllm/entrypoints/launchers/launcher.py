@@ -111,19 +111,26 @@ class NoSignalServer(uvicorn.Server):
                 if self._least_loaded():
                     break
                 await asyncio.sleep(0.001)
-            try:
-                conn, _ = sock.accept()
-            except (BlockingIOError, InterruptedError, ConnectionAbortedError):
-                continue  # another worker took it
-            except OSError:
-                # e.g. EMFILE; asyncio's own server also retries after 1 s.
-                logger.exception("Error accepting a connection")
-                await asyncio.sleep(1)
-                continue
-            self._connecting += 1
-            self._publish_load()
-            # Its own task, so a TLS handshake does not hold up the next accept.
-            self._track(self._connect(loop, conn))
+            # Accept every queued connection, not one per wake-up: a slow loop
+            # turn (e.g. a busy output handler) otherwise leaves new
+            # connections sitting in the kernel accept queue (#70918). Stop as
+            # soon as a peer is less loaded so balancing is preserved.
+            while True:
+                try:
+                    conn, _ = sock.accept()
+                except (BlockingIOError, InterruptedError, ConnectionAbortedError):
+                    break  # queue empty, or another worker took it
+                except OSError:
+                    # e.g. EMFILE; asyncio's own server also retries after 1 s.
+                    logger.exception("Error accepting a connection")
+                    await asyncio.sleep(1)
+                    break
+                self._connecting += 1
+                self._publish_load()
+                # Its own task, so a TLS handshake does not hold up the next accept.
+                self._track(self._connect(loop, conn))
+                if not self._least_loaded():
+                    break
 
     async def _connect(self, loop: asyncio.AbstractEventLoop, conn: socket.socket):
         config = self.config
