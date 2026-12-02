@@ -1534,3 +1534,71 @@ def test_mimo_preserves_verbatim_parameter_values(
     )
     assert collect_function_name(results) == "run"
     assert json.loads(collect_tool_arguments(results)) == {"text": value}
+
+
+class TestMimoJsonArgumentBody:
+    """#71338: MiMo also writes a call's arguments as one verbatim JSON
+    object inside <function=...>; the converter must keep them."""
+
+    def test_json_object_body(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        result = json.loads(
+            _mimo_arg_converter('{"name": "Charlie Ji"}', partial=False)
+        )
+        assert result == {"name": "Charlie Ji"}
+
+    def test_json_object_body_nested_and_unicode(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        raw = '{"city": "München", "tags": ["a", 2], "ok": true, "n": null}'
+        assert json.loads(_mimo_arg_converter(raw, partial=False)) == json.loads(raw)
+
+    def test_tagged_body_unchanged(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        raw = "<parameter=a>1</parameter>\n<parameter=b>two</parameter>"
+        assert json.loads(_mimo_arg_converter(raw, partial=False)) == {
+            "a": "1",
+            "b": "two",
+        }
+
+    def test_empty_body_unchanged(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        assert json.loads(_mimo_arg_converter("", partial=False)) == {}
+
+    def test_invalid_json_body_unchanged(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        assert json.loads(_mimo_arg_converter("{not json", partial=False)) == {}
+
+    def test_json_array_body_unchanged(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        assert json.loads(_mimo_arg_converter("[1, 2]", partial=False)) == {}
+
+    def test_partial_streaming_unchanged(self):
+        from vllm.parser.mimo import _mimo_arg_converter
+
+        assert (
+            json.loads(_mimo_arg_converter('{"name": "Charlie Ji"', partial=True))
+            == {}
+        )
+
+    def test_parser_keeps_json_arguments(self, mock_tokenizer, mock_request):
+        from vllm.parser.mimo import MiMoParser
+
+        parser = MiMoParser(
+            mock_tokenizer, chat_template_kwargs={"enable_thinking": False}
+        )
+        text = (
+            "<tool_call>\n<function=interviewer_review_get>\n"
+            '{"name": "Charlie Ji"}\n'
+            "</function>\n</tool_call>"
+        )
+        result = parser.extract_tool_calls(text, mock_request)
+        assert result.tools_called is True
+        assert json.loads(result.tool_calls[0].function.arguments) == {
+            "name": "Charlie Ji"
+        }
